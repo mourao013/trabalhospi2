@@ -11,10 +11,14 @@ RUN pip install -r requirements.txt
 
 COPY . .
 
-# Evita erro "exec /app/entrypoint.sh: no such file or directory" causado por
-# finais de linha CRLF quando o repositório é clonado no Windows (ERR-004).
-RUN sed -i 's/\r$//' /app/entrypoint.sh && chmod +x /app/entrypoint.sh \
-    && useradd --create-home --uid 1000 appuser && chown -R appuser /app
+# Cria diretório /dados gravável (evita erro de permissão em bind mounts ou docker cp)
+# e remove finais de linha CRLF caso o repositório tenha sido clonado no Windows (ERR-004).
+RUN mkdir -p /dados \
+    && sed -i 's/\r$//' /app/entrypoint.sh \
+    && chmod +x /app/entrypoint.sh \
+    && useradd --create-home --uid 1000 appuser \
+    && chown -R appuser:appuser /app /dados
+
 USER appuser
 
 EXPOSE 5000

@@ -1,7 +1,11 @@
-# Uso (na raiz do projeto):  docker compose up --build
+# Uso (na pasta projeto/):  docker compose up --build
 #   Front-end : http://localhost:8080
 #   API       : http://localhost:5000/api/servidores?uf=DF
-#   PostgreSQL: localhost:5432 (postgres/postgres)
+#   PostgreSQL: localhost:5432 (ou altere DB_HOST_PORT se 5432 já estiver em uso no PC)
+#
+# Como importar novo arquivo de banco (.csv, .zip ou .sql) com os contêineres rodando:
+#   docker cp caminho/arquivo.csv backend:/dados/
+#   docker exec backend python -m etl.importar
 
 services:
   db:
@@ -22,7 +26,7 @@ services:
       -c effective_cache_size=768MB
       -c random_page_cost=1.1
     ports:
-      - "5432:5432"
+      - "${DB_HOST_PORT:-5432}:5432"
     volumes:
       - dados_pg:/var/lib/postgresql/data
     healthcheck:
@@ -52,15 +56,15 @@ services:
       RATE_LIMIT_REQUISICOES: 120
       RATE_LIMIT_JANELA_S: 60
     volumes:
-      # CSVs do dados.gov.br (somente leitura)
-      - ./db/dados:/dados:ro
+      # Pasta de entrada para CSVs/ZIPs/SQLs (sem ':ro' para permitir também 'docker cp')
+      - ./db/dados:/dados
     ports:
-      - "5000:5000"
+      - "${API_HOST_PORT:-5000}:5000"
     depends_on:
       db:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/api/saude', timeout=4)"]
+      test: ["CMD", "python", "-c", "import os, urllib.request; p = os.getenv('PORT', '5000'); urllib.request.urlopen(f'http://localhost:{p}/api/saude', timeout=4)"]
       interval: 10s
       timeout: 5s
       retries: 30
@@ -71,7 +75,7 @@ services:
     build: ./frontend
     container_name: frontend
     ports:
-      - "8080:80"
+      - "${WEB_HOST_PORT:-8080}:80"
     depends_on:
       - backend
     restart: unless-stopped

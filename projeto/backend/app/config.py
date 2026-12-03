@@ -1,5 +1,6 @@
-"""Configurações lidas de variáveis de ambiente (definidas no docker-compose.yml)."""
+"""Configurações lidas de variáveis de ambiente (Docker Compose ou Render + Neon)."""
 import os
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 
 def _int(nome: str, padrao: int) -> int:
@@ -9,25 +10,30 @@ def _int(nome: str, padrao: int) -> int:
         return padrao
 
 
+# Conexão em nuvem (Render -> Neon PostgreSQL via variável DATABASE_URL)
+DATABASE_URL = (os.getenv("DATABASE_URL") or "").strip()
+MODO_NUVEM = bool(DATABASE_URL or os.getenv("RENDER"))
+
+# Fallback local para Docker Compose (contêiner db-server)
 DB_HOST = os.getenv("DB_HOST", "db")
 DB_PORT = _int("DB_PORT", 5432)
 DB_NAME = os.getenv("DB_NAME", "servidores")
 
-# Usuário SOMENTE LEITURA usado pela API
+# Usuário SOMENTE LEITURA usado pela API no Docker local
 API_DB_USER = os.getenv("API_DB_USER", "api_leitura")
 API_DB_PASSWORD = os.getenv("API_DB_PASSWORD", "leitura123")
 
-# Usuário administrador (usado apenas pelo ETL)
+# Usuário administrador (usado apenas pelo ETL no Docker local)
 ADMIN_DB_USER = os.getenv("POSTGRES_USER", "postgres")
 ADMIN_DB_PASSWORD = os.getenv("POSTGRES_PASSWORD", "postgres")
 
-# Tamanho do pool de conexões POR WORKER (deve ser >= threads do Gunicorn)
-DB_POOL_MAX = _int("DB_POOL_MAX", 8)
-# Tempo máximo esperando uma conexão livre no pool (s)
-DB_POOL_TIMEOUT = _int("DB_POOL_TIMEOUT", 5)
+# Tamanho do pool de conexões POR WORKER (menor em ambiente cloud serverless)
+DB_POOL_MAX = _int("DB_POOL_MAX", 4 if MODO_NUVEM else 8)
+# Tempo máximo esperando uma conexão livre no pool (s) — maior na nuvem para cold start do Neon
+DB_POOL_TIMEOUT = _int("DB_POOL_TIMEOUT", 15 if MODO_NUVEM else 5)
 
 # Tempo máximo de uma busca no banco (ms) -> acima disso retorna 504
-BUSCA_TIMEOUT_MS = _int("BUSCA_TIMEOUT_MS", 5000)
+BUSCA_TIMEOUT_MS = _int("BUSCA_TIMEOUT_MS", 8000 if MODO_NUVEM else 5000)
 
 # Paginação
 POR_PAGINA_PADRAO = _int("POR_PAGINA_PADRAO", 20)
@@ -44,11 +50,39 @@ MAX_BUSCAS_SIMULTANEAS = _int("MAX_BUSCAS_SIMULTANEAS", 8)     # por worker
 ESPERA_VAGA_S = float(os.getenv("ESPERA_VAGA_S", "2"))          # espera por vaga
 
 
+def normalizar_database_url(url: str, app_name: str = "api") -> str:
+    """Normaliza DATABASE_URL (ex.: Neon) garantindo postgresql://, sslmode e connect_timeout."""
+    limpa = url.strip().strip('"').strip("'")
+    if limpa.startswith("postgres://"):
+        limpa = "postgresql://" + limpa[len("postgres://"):]
+
+    partes = urlsplit(limpa)
+    params = dict(parse_qsl(partes.query, keep_blank_values=True))
+
+    # Bancos gerenciados como Neon exigem TLS (sslmode=require)
+    if "sslmode" not in params and partes.hostname not in ("localhost", "127.0.0.1", "db"):
+        params["sslmode"] = "require"
+    params.setdefault("connect_timeout", "15")
+    params.setdefault("application_name", app_name)
+
+    nova_query = urlencode(params)
+    return urlunsplit((partes.scheme, partes.netloc, partes.path, nova_query, partes.fragment))
+
+
+def usa_pooler_externo() -> bool:
+    """Detecta se DATABASE_URL aponta para PgBouncer/Pooler (ex.: '-pooler' do Neon)."""
+    return bool(DATABASE_URL)
+
+
 def conninfo(admin: bool = False) -> str:
+    app_name = "etl" if admin else "api"
+    if DATABASE_URL:
+        return normalizar_database_url(DATABASE_URL, app_name=app_name)
+
     usuario = ADMIN_DB_USER if admin else API_DB_USER
     senha = ADMIN_DB_PASSWORD if admin else API_DB_PASSWORD
     return (
         f"host={DB_HOST} port={DB_PORT} dbname={DB_NAME} "
         f"user={usuario} password={senha} connect_timeout=5 "
-        f"application_name={'etl' if admin else 'api'}"
+        f"application_name={app_name}"
     )

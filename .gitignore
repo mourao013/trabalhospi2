@@ -8,14 +8,31 @@ build/
 dist/
 *.spec
 
-# Ignora bases de dados CSV/ZIP brutas do dados.gov.br (arquivos grandes)
+# Ignora variáveis de ambiente reais / credenciais (mantendo apenas .env.example)
+.env
+.env.*
+!.env.example
+projeto/.env
+projeto/.env.*
+!projeto/.env.example
+
+# Ignora bases de dados CSV/ZIP/SQL brutas (arquivos grandes)
 projeto/db/dados/*.csv
 projeto/db/dados/*.zip
+projeto/db/dados/*.sql
 db/dados/*.csv
 db/dados/*.zip
+db/dados/*.sql
 
-# Pastas locais auxiliares
+# Pastas e arquivos locais auxiliares
 versao_1_commit_hoje/
 versao_2_commit_amanha/
+_estagios_deploy/
+skills/
 entrega_professor_projeto.zip
 publicar_commit_2_amanha.ps1
+publicar_commits_deploy.ps1
+GUIA_APRESENTACAO_BANCO_DE_DADOS.pdf
+GUIA_PASSO_A_PASSO_DEPLOY_RENDER_NEON.pdf
+ESCOLHAS_DO_PROJETO.txt
+projeto/ESCOLHAS_DO_PROJETO.txt
