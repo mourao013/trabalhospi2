@@ -383,6 +383,30 @@ def importar_amostra(conn) -> None:
     print(f"  OK amostra fictícia: {total} registros")
 
 
+def listar_dumps_sql(pasta: Path) -> list[Path]:
+    """Lista arquivos .sql na pasta de dados (dumps fornecidos para restauração)."""
+    if not pasta.exists():
+        return []
+    return sorted(p for p in pasta.rglob("*.sql") if p.is_file())
+
+
+def importar_dump_sql(conn, caminho: Path) -> int:
+    """Executa um script .sql de carga de dados e registra em controle_importacao."""
+    bruto = caminho.read_bytes()
+    codificacao = detectar_codificacao(bruto[:65536], truncada=len(bruto) > 65536)
+    script = bruto.decode(codificacao, errors="replace")
+    with conn.cursor() as cur:
+        cur.execute(script)
+        cur.execute(
+            "INSERT INTO controle_importacao (arquivo, linhas) VALUES (%s, %s) "
+            "ON CONFLICT (arquivo) DO NOTHING",
+            (caminho.name, 1),
+        )
+    conn.commit()
+    print(f"  OK dump SQL importado: {caminho.name}")
+    return 1
+
+
 # ----------------------------------------------------------------------------
 def main(pasta: str = PASTA_PADRAO) -> None:
     import psycopg  # import tardio: as funções puras podem ser testadas sem psycopg
@@ -392,19 +416,31 @@ def main(pasta: str = PASTA_PADRAO) -> None:
     inicio = time.time()
     pasta_dados = Path(pasta)
     fontes = list(listar_fontes(pasta_dados)) if pasta_dados.exists() else []
-    print(f"[ETL] pasta {pasta_dados}: {len(fontes)} arquivo(s) CSV encontrado(s).")
+    dumps_sql = listar_dumps_sql(pasta_dados)
+    print(f"[ETL] pasta {pasta_dados}: {len(fontes)} CSV(s) e {len(dumps_sql)} SQL(s) encontrado(s).")
 
-    with psycopg.connect(config.conninfo(admin=True)) as conn:
+    kwargs_conn = {"prepare_threshold": None} if config.usa_pooler_externo() else {}
+    with psycopg.connect(config.conninfo(admin=True), **kwargs_conn) as conn:
         ja_importados = {r[0] for r in conn.execute("SELECT arquivo FROM controle_importacao")}
         conn.commit()
 
-        if fontes and FONTE_AMOSTRA in ja_importados:
-            print("  > CSV reais encontrados: removendo amostra fictícia.")
+        if (fontes or dumps_sql) and FONTE_AMOSTRA in ja_importados:
+            print("  > Arquivos reais encontrados: removendo amostra fictícia.")
             conn.execute("DELETE FROM servidor WHERE fonte = %s", (FONTE_AMOSTRA,))
             conn.execute("DELETE FROM controle_importacao WHERE arquivo = %s", (FONTE_AMOSTRA,))
             conn.commit()
 
         novos = 0
+        for caminho_sql in dumps_sql:
+            if caminho_sql.name in ja_importados:
+                print(f"  = {caminho_sql.name}: já importado, pulando.")
+                continue
+            try:
+                novos += importar_dump_sql(conn, caminho_sql)
+            except Exception as exc:
+                conn.rollback()
+                print(f"  ! ERRO no dump {caminho_sql.name}: {type(exc).__name__}: {exc}")
+
         for nome_logico, abrir in fontes:
             if nome_logico in ja_importados:
                 print(f"  = {nome_logico}: já importado, pulando.")
@@ -415,7 +451,10 @@ def main(pasta: str = PASTA_PADRAO) -> None:
                 conn.rollback()
                 print(f"  ! ERRO em {nome_logico}: {type(exc).__name__}: {exc}")
 
-        if not fontes and FONTE_AMOSTRA not in ja_importados:
+        tem_dados = conn.execute("SELECT EXISTS(SELECT 1 FROM servidor LIMIT 1)").fetchone()[0]
+        conn.commit()
+
+        if not fontes and not dumps_sql and not tem_dados and FONTE_AMOSTRA not in ja_importados:
             importar_amostra(conn)
             novos += 1
 
