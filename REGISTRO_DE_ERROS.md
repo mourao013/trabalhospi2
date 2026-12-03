@@ -26,6 +26,9 @@ O objetivo deste registro é **evitar a repetição desses erros neste projeto e
 | **ERR-014** | Desktop / Tkinter | `RuntimeError: main thread is not in main loop` | Thread de rede lendo variáveis Tkinter | Ler dados da interface na thread principal; thread só faz HTTP; retorno via `after()` |
 | **ERR-015** | Desktop / Python | Popup de erro da API não aparecia (`NameError`) | Callback adiado usando `exc`, que o Python apaga ao sair do `except` | `msg = str(exc)` + `lambda m=msg:` |
 | **ERR-016** | Desktop / Rede | Respostas com ~2 s de atraso | `localhost` resolve para IPv6 `::1` primeiro no Windows | URL padrão `http://127.0.0.1:5000` |
+| **ERR-017** | Docker / Volumes | Falha ao montar pasta do sistema ou importar arquivo de banco na apresentação | Bind mount `:ro` sem permissão para `appuser` (`uid 1000`), conflito de porta `5432` e scripts `init/` ignorados se o volume `dados_pg` já existir | Diretório `/dados` gravável no `Dockerfile`, portas configuráveis (`DB_HOST_PORT`), suporte a `.sql` além de `.csv`/`.zip` no ETL e `docker cp` |
+| **ERR-018** | Deploy Render | Falha de bind de porta e ausência da UI Web ao publicar apenas o `Dockerfile` do backend | Porta fixa `5000` no Gunicorn (Render exige `$PORT`) e ativos estáticos restritos ao contêiner Nginx | `bind = f"0.0.0.0:{os.getenv('PORT', '5000')}"` no `gunicorn.conf.py` e espelhamento de `site/` no backend |
+| **ERR-019** | Neon / Psycopg 3 | Erro `prepared statement "_pg3_0" already exists` e timeout em cold start | Endpoint `-pooler` do Neon usa PgBouncer em modo transação e hiberna após inatividade (*scale-to-zero*) | `prepare_threshold=None` no `ConnectionPool`, `sslmode=require` e `connect_timeout=15` em `DATABASE_URL` |
 
 ---
 
@@ -132,3 +135,19 @@ O objetivo deste registro é **evitar a repetição desses erros neste projeto e
 - **Causa**: No Windows, `localhost` resolve primeiro para IPv6 (`::1`); como o servidor escuta só em IPv4, o cliente espera a falha do IPv6 antes de tentar `127.0.0.1`.
 - **Solução**: URL padrão do app desktop alterada para `http://127.0.0.1:5000` (funciona também com o mapeamento de portas do Docker).
 - **Regra**: Em clientes locais no Windows, preferir `127.0.0.1` a `localhost`.
+
+### ERR-017 — Dificuldades de Bind Mount, Volume Persistente e Carga do Arquivo de Banco no Docker
+- **Sintoma**: Durante a apresentação em outro ambiente, o Docker apresentou conflito ao mapear pastas do sistema operacional e não carregou o arquivo de banco de dados adicionado posteriormente.
+- **Causa Raiz (3 fatores combinados)**:
+  1. O bind mount `- ./db/dados:/dados:ro` falha quando o projeto está em diretórios virtualizados/restritos (ex.: Google Drive `G:\`, OneDrive ou pastas sem compartilhamento habilitado no Docker Desktop) ou quando o arquivo no host não tem permissão de leitura para `uid 1000` (`appuser`).
+  2. Os scripts em `/docker-entrypoint-initdb.d/` do PostgreSQL **só executam quando o volume `dados_pg` está vazio**; subir o contêiner uma segunda vez sem `docker compose down -v` ignora novos arquivos `.sql` na pasta `init/`. Além disso, o ETL lia apenas `.csv`/`.zip` e ignorava dumps `.sql`.
+  3. A porta fixa `5432:5432` colide caso a máquina já tenha um serviço PostgreSQL local rodando.
+- **Solução**: Criado `/dados` com permissão para `appuser` no `backend/Dockerfile` (habilitando `docker cp arquivo backend:/dados/`), adicionada leitura de dumps `.sql` em `etl/importar.py`, validação automática de schema em `etl/garantir_schema.py` e portas parametrizáveis (`${DB_HOST_PORT:-5432}:5432`) no `docker-compose.yml`.
+
+### ERR-018 — Deploy no Render: Porta Dinâmica (`$PORT`) e Interface Web Integrada no Contêiner Backend
+- **Sintoma**: Ao publicar o projeto no Render apontando para `projeto/backend/Dockerfile`, o serviço precisa escutar na porta dinâmica `$PORT` (ex.: `10000`) e entregar tanto a Interface Web quanto os endpoints `/api/...` na mesma URL pública.
+- **Solução**: Atualizado `gunicorn.conf.py` para `0.0.0.0:${PORT:-5000}`, reduzido o padrão de workers para `2` em ambiente cloud (respeitando o limite de 512 MB RAM do plano Free do Render) e integrada a pasta `site/` diretamente ao backend Flask (`/` serve `index.html` e `/api/...` serve os dados JSON).
+
+### ERR-019 — Integração com Neon PostgreSQL (`DATABASE_URL`, TLS e PgBouncer Pooler)
+- **Sintoma**: Conexões sem SSL são recusadas pelo Neon; após minutos sem uso, o banco entra em *scale-to-zero* (levando ~2–4 s para acordar); e endpoints `-pooler` (PgBouncer em modo transação) conflitam com *server-side prepared statements* do `psycopg` 3.
+- **Solução**: Função `normalizar_database_url()` em `app/config.py` garante esquema `postgresql://`, `sslmode=require` e `connect_timeout=15`, mantendo a credencial exclusivamente na variável de ambiente `DATABASE_URL` (fora do Git), além de `prepare_threshold=None` e `min_size=0` no `ConnectionPool`.

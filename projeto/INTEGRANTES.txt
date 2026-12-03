@@ -1,13 +1,9 @@
 ====================================================================
-TRABALHO 3º BIMESTRE - DESENVOLVIMENTO DE UMA APLICAÇÃO FULL STACK
+TRABALHO PRÁTICO - DEPLOY (4º BIMESTRE) - RENDER + NEON POSTGRESQL
 ====================================================================
 
-INTEGRANTES DA EQUIPE E MATRÍCULAS:
+ALUNO (TRABALHO INDIVIDUAL):
+Carlos Mourão — Matrícula: 171075
 
-1. Pedro Henrique Cardoso — Matrícula: 169618
-2. Carlos Mourão          — Matrícula: 171075
-3. João Vitor             — Matrícula: 171077
-
-====================================================================
 Repositório GitHub: https://github.com/mourao013/trabalhospi2
 ====================================================================
