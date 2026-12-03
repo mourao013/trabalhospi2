@@ -1,5 +1,6 @@
 """Configurações lidas de variáveis de ambiente (Docker Compose ou Render + Neon)."""
 import os
+import re
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 
@@ -52,7 +53,16 @@ ESPERA_VAGA_S = float(os.getenv("ESPERA_VAGA_S", "2"))          # espera por vag
 
 def normalizar_database_url(url: str, app_name: str = "api") -> str:
     """Normaliza DATABASE_URL (ex.: Neon) garantindo postgresql://, sslmode e connect_timeout."""
-    limpa = url.strip().strip('"').strip("'")
+    limpa = url.strip()
+    # Extrai diretamente a URI caso tenha sido colado "psql 'postgresql://...'" ou "DATABASE_URL=..." (ERR-020)
+    achado = re.search(r"(postgres(?:ql)?://[^\s'\"]+)", limpa, flags=re.IGNORECASE)
+    if achado:
+        limpa = achado.group(1)
+    else:
+        if limpa.lower().startswith("psql "):
+            limpa = limpa[5:].strip()
+        limpa = limpa.strip('"').strip("'").strip()
+
     if limpa.startswith("postgres://"):
         limpa = "postgresql://" + limpa[len("postgres://"):]
 

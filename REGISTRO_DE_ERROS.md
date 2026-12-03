@@ -29,6 +29,7 @@ O objetivo deste registro é **evitar a repetição desses erros neste projeto e
 | **ERR-017** | Docker / Volumes | Falha ao montar pasta do sistema ou importar arquivo de banco na apresentação | Bind mount `:ro` sem permissão para `appuser` (`uid 1000`), conflito de porta `5432` e scripts `init/` ignorados se o volume `dados_pg` já existir | Diretório `/dados` gravável no `Dockerfile`, portas configuráveis (`DB_HOST_PORT`), suporte a `.sql` além de `.csv`/`.zip` no ETL e `docker cp` |
 | **ERR-018** | Deploy Render | Falha de bind de porta e ausência da UI Web ao publicar apenas o `Dockerfile` do backend | Porta fixa `5000` no Gunicorn (Render exige `$PORT`) e ativos estáticos restritos ao contêiner Nginx | `bind = f"0.0.0.0:{os.getenv('PORT', '5000')}"` no `gunicorn.conf.py` e espelhamento de `site/` no backend |
 | **ERR-019** | Neon / Psycopg 3 | Erro `prepared statement "_pg3_0" already exists` e timeout em cold start | Endpoint `-pooler` do Neon usa PgBouncer em modo transação e hiberna após inatividade (*scale-to-zero*) | `prepare_threshold=None` no `ConnectionPool`, `sslmode=require` e `connect_timeout=15` em `DATABASE_URL` |
+| **ERR-020** | Render / Neon | `psycopg.ProgrammingError: missing "=" after "psql" in connection info string` | Botão Copy do Neon na aba `psql` copia o comando shell completo `psql 'postgresql://...'` em vez de apenas a URI | Remover prefixo `psql` e aspas na variável `DATABASE_URL` + sanitização automática em `normalizar_database_url()` |
 
 ---
 
@@ -151,3 +152,8 @@ O objetivo deste registro é **evitar a repetição desses erros neste projeto e
 ### ERR-019 — Integração com Neon PostgreSQL (`DATABASE_URL`, TLS e PgBouncer Pooler)
 - **Sintoma**: Conexões sem SSL são recusadas pelo Neon; após minutos sem uso, o banco entra em *scale-to-zero* (levando ~2–4 s para acordar); e endpoints `-pooler` (PgBouncer em modo transação) conflitam com *server-side prepared statements* do `psycopg` 3.
 - **Solução**: Função `normalizar_database_url()` em `app/config.py` garante esquema `postgresql://`, `sslmode=require` e `connect_timeout=15`, mantendo a credencial exclusivamente na variável de ambiente `DATABASE_URL` (fora do Git), além de `prepare_threshold=None` e `min_size=0` no `ConnectionPool`.
+
+### ERR-020 — String `DATABASE_URL` copiada com prefixo `psql '...'` do painel do Neon
+- **Sintoma**: No log de inicialização do Render apareceu `psycopg.ProgrammingError: missing "=" after "psql" in connection info string`.
+- **Causa**: No modal *Connect* do Neon, quando o seletor está em `psql`, o botão de copiar inclui o comando de terminal `psql 'postgresql://...'` junto com aspas simples.
+- **Solução**: Além de manter na variável `DATABASE_URL` apenas a URI iniciada em `postgresql://...`, a função `normalizar_database_url()` em `app/config.py` passou a remover defensivamente o prefixo `psql ` e aspas envolventes.

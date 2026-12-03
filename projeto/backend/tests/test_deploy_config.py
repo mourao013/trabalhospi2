@@ -14,6 +14,12 @@ class TestDeployRenderNeon(unittest.TestCase):
         self.assertIn("connect_timeout=15", normalizada)
         self.assertIn("application_name=api", normalizada)
 
+    def test_normalizar_database_url_remove_prefixo_psql_e_aspas(self):
+        colada_do_neon = "psql 'postgresql://u:s@ep-x-pooler.us-east-2.aws.neon.tech/neondb?sslmode=require'"
+        normalizada = config.normalizar_database_url(colada_do_neon)
+        self.assertTrue(normalizada.startswith("postgresql://u:s@ep-x-pooler"))
+        self.assertNotIn("psql", normalizada)
+
     def test_conninfo_prioriza_database_url_quando_definida(self):
         exemplo_neon = "postgresql://u:s@ep-teste.us-east-2.aws.neon.tech/neondb?sslmode=require"
         with mock.patch.object(config, "DATABASE_URL", exemplo_neon):
