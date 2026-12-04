@@ -23,6 +23,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 PASTA_PADRAO = os.getenv("PASTA_DADOS", "/dados")
+PASTA_OFICIAL_EMBUTIDA = Path(__file__).resolve().parent.parent / "dados_oficiais"
 FONTE_AMOSTRA = "AMOSTRA_FICTICIA"
 UFS = {
     "AC", "AL", "AP", "AM", "BA", "CE", "DF", "ES", "GO", "MA", "MT", "MS", "MG", "PA",
@@ -47,7 +48,8 @@ SINONIMOS = {
     "situacao": ["situacao_vinculo", "situacao", "tipo_vinculo", "situacao_servidor", "situacao_funcional"],
     "tipo_aposentadoria": ["tipo_aposentadoria", "descricao_tipo_aposentadoria", "no_tipo_aposentadoria",
                            "tipo_de_aposentadoria", "fundamentacao_inatividade"],
-    "data_ingresso": ["data_ingresso_servicopublico", "data_ingresso_servico_publico", "data_ingresso",
+    "data_ingresso": ["data_diploma_ingresso_servicopublico", "data_ingresso_servicopublico",
+                      "data_ingresso_servico_publico", "data_ingresso", "data_ingresso_orgao",
                       "data_ingresso_cargofuncao", "dt_ingresso", "data_de_ingresso"],
     "data_aposentadoria": ["data_aposentadoria", "dt_aposentadoria", "data_inicio_aposentadoria",
                            "data_de_aposentadoria", "data_inatividade"],
@@ -167,15 +169,24 @@ def transformar_linha(linha: list[str], mapa: dict[str, int], nome_arquivo: str)
 # ----------------------------------------------------------------------------
 # Leitura de arquivos (.csv soltos ou dentro de .zip)
 # ----------------------------------------------------------------------------
+def _arquivo_auxiliar_siape(nome: str) -> bool:
+    """Ignora planilhas auxiliares de pacotes SIAPE que não são de cadastro."""
+    n = normalizar_cabecalho(nome)
+    return any(p in n for p in ("remuneracao", "observacoes", "afastamentos", "jetons", "verbas"))
+
+
 def listar_fontes(pasta: Path):
     """Gera (nome_logico, função_que_abre_bytes)."""
     for caminho in sorted(pasta.rglob("*")):
         sufixo = caminho.suffix.lower()
-        if sufixo == ".csv":
+        if sufixo == ".csv" and not _arquivo_auxiliar_siape(caminho.name):
             yield caminho.name, (lambda c=caminho: open(c, "rb"))
         elif sufixo == ".zip":
             with zipfile.ZipFile(caminho) as z:
-                membros = [m for m in z.namelist() if m.lower().endswith(".csv")]
+                membros = [
+                    m for m in z.namelist()
+                    if m.lower().endswith(".csv") and not _arquivo_auxiliar_siape(m)
+                ]
             for membro in membros:
                 yield (f"{caminho.name}:{membro}",
                        (lambda c=caminho, m=membro: _abrir_membro_zip(c, m)))
@@ -233,7 +244,7 @@ CREATE TEMP TABLE IF NOT EXISTS stg (
     nome TEXT, nome_busca TEXT, cpf TEXT, matricula TEXT, situacao TEXT,
     cargo TEXT, cargo_busca TEXT, orgao TEXT, orgao_busca TEXT, uf TEXT,
     tipo_aposentadoria TEXT, data_ingresso DATE, data_aposentadoria DATE
-) ON COMMIT DELETE ROWS
+) ON COMMIT DROP
 """
 
 SQL_CARREGAR = """
@@ -417,7 +428,15 @@ def main(pasta: str = PASTA_PADRAO) -> None:
     pasta_dados = Path(pasta)
     fontes = list(listar_fontes(pasta_dados)) if pasta_dados.exists() else []
     dumps_sql = listar_dumps_sql(pasta_dados)
-    print(f"[ETL] pasta {pasta_dados}: {len(fontes)} CSV(s) e {len(dumps_sql)} SQL(s) encontrado(s).")
+
+    # Se não houver CSV/SQL externo em /dados, usa o pacote oficial do Portal da Transparência
+    # embutido em backend/dados_oficiais/ (garantindo dados reais do governo no Render + Neon)
+    if not fontes and not dumps_sql and PASTA_OFICIAL_EMBUTIDA.exists():
+        fontes = list(listar_fontes(PASTA_OFICIAL_EMBUTIDA))
+        if fontes:
+            print(f"[ETL] usando base oficial do governo em {PASTA_OFICIAL_EMBUTIDA}: {len(fontes)} CSV(s).")
+    else:
+        print(f"[ETL] pasta {pasta_dados}: {len(fontes)} CSV(s) e {len(dumps_sql)} SQL(s) encontrado(s).")
 
     kwargs_conn = {"prepare_threshold": None} if config.usa_pooler_externo() else {}
     with psycopg.connect(config.conninfo(admin=True), **kwargs_conn) as conn:
@@ -425,9 +444,11 @@ def main(pasta: str = PASTA_PADRAO) -> None:
         conn.commit()
 
         if (fontes or dumps_sql) and FONTE_AMOSTRA in ja_importados:
-            print("  > Arquivos reais encontrados: removendo amostra fictícia.")
+            print("  > Arquivos oficiais encontrados: substituindo amostra fictícia pelos dados reais.")
             conn.execute("DELETE FROM servidor WHERE fonte = %s", (FONTE_AMOSTRA,))
             conn.execute("DELETE FROM controle_importacao WHERE arquivo = %s", (FONTE_AMOSTRA,))
+            conn.execute("DELETE FROM cargo c WHERE NOT EXISTS (SELECT 1 FROM servidor s WHERE s.cargo_id = c.id)")
+            conn.execute("DELETE FROM orgao o WHERE NOT EXISTS (SELECT 1 FROM servidor s WHERE s.orgao_id = o.id)")
             conn.commit()
 
         novos = 0
