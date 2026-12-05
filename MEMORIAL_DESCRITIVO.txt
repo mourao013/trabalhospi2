@@ -1,0 +1,411 @@
+================================================================================
+MEMORIAL DESCRITIVO E JUSTIFICATIVA DAS ESCOLHAS TECNOLÓGICAS E ARQUITETURAIS
+Projeto: Sistema de Consulta de Servidores do Poder Executivo Federal
+Equipe: Pedro Henrique Cardoso (169618) | Carlos Mourão (171075) | João Vitor (171077)
+================================================================================
+
+Este documento detalha todas as decisões de engenharia de software tomadas na
+construção da aplicação (Web, Desktop, API e SGBD), explicando o papel de cada
+tecnologia adotada e justificando tecnicamente por que outras alternativas de
+mercado foram descartadas para este cenário.
+
+O documento está dividido em quatro partes principais:
+  1. BANCO DE DADOS E ENGENHARIA DE DADOS (SGBD & ETL)
+  2. BACK-END E SERVIDOR DE APLICAÇÃO (API REST, CONCORRÊNCIA E SEGURANÇA)
+  3. FRONT-END (APLICAÇÃO WEB, SERVIDOR NGINX E APLICAÇÃO DESKTOP)
+  4. DEPLOY (RENDER + NEON) — trabalho individual do 4º bimestre
+
+
+================================================================================
+PARTE 1 — BANCO DE DADOS E ENGENHARIA DE DADOS (SGBD & ETL)
+================================================================================
+
+1.1. SGBD Escolhido: PostgreSQL 16 (Imagem Docker: postgres:16-alpine)
+--------------------------------------------------------------------------------
+• O que foi usado:
+  PostgreSQL 16 executando em contêiner dedicado (`db-server`), configurado com
+  parâmetros otimizados de memória (`shared_buffers=256MB`, `work_mem=16MB`,
+  `effective_cache_size=768MB`, `random_page_cost=1.1`).
+
+• Por que foi escolhido:
+  Além de ser requisito obrigatório do edital, o PostgreSQL oferece suporte
+  nativo a índices invertidos generalizados (GIN) e à extensão `pg_trgm`
+  (trigramas), essenciais para buscas textuais por similaridade em grandes
+  volumes de dados governamentais do Portal da Transparência (`dados.gov.br`).
+  A variante `alpine` foi escolhida por reduzir o tamanho da imagem Docker de
+  ~430 MB para ~240 MB e diminuir a superfície de ataque de segurança.
+
+• Por que NÃO usamos outras opções:
+  - Por que NÃO bancos NoSQL (MongoDB / Elasticsearch)?
+    Embora o Elasticsearch seja excelente para busca textual, ele consome muita
+    memória RAM (JVM) e não oferece integridade referencial relacional nativa
+    (ACID) com baixo custo operacional. Os dados do SIAPE possuem forte relação
+    de domínio (Servidor -> Cargo, Servidor -> Órgão, Servidor -> UF) que se
+    beneficia diretamente da normalização relacional do PostgreSQL.
+  - Por que NÃO SQLite ou MySQL/MariaDB?
+    O SQLite trava o arquivo inteiro durante escritas (lock global) e não
+    suporta alta concorrência em rede entre contêineres. Já o MySQL padrão não
+    possui índice de trigramas (`pg_trgm`) nativo capaz de acelerar consultas
+    `LIKE '%NOME%SOBRENOME%'` com curinga no início da string; no MySQL, um
+    `LIKE '%SILVA%'` forçaria um Full Table Scan lento.
+
+1.2. Busca por Similaridade: Extensão `pg_trgm` + Índices GIN vs. Full-Text Search
+--------------------------------------------------------------------------------
+• O que foi usado:
+  Extensão `pg_trgm` com índice `USING gin (nome_busca gin_trgm_ops)` e função
+  `similarity(nome_busca, %s)`, combinada com índice B-Tree tradicional
+  (`text_pattern_ops`) para buscas exatas.
+
+• Por que foi escolhido:
+  O requisito funcional exige buscas com curingas em qualquer posição
+  (`%NOME%SOBRENOME%`, `NOME SOBRENOME%`, `NOME%SOBRENOME`) e ordenação pelos
+  100 nomes mais similares. O `pg_trgm` quebra cada nome em sequências de 3
+  letras (trigramas) e indexa cada pedaço em uma árvore GIN. Assim, mesmo uma
+  busca começando com `%` usa o índice para filtrar os candidatos. A função
+  `similarity()` é usada apenas para ordenar os candidatos que já passaram pelo
+  filtro; ela não é indexada.
+
+• Por que NÃO usamos outras opções:
+  - Por que NÃO `tsvector` / `tsquery` (Full-Text Search tradicional)?
+    O Full-Text Search do PostgreSQL é voltado para radicais de palavras de um
+    idioma (stemming de verbos/substantivos em textos longos), não para nomes
+    próprios parciais ou grafias incompletas com `%` no meio da palavra.
+  - Por que NÃO `SOUNDEX` ou `LEVENSHTEIN` puro (`fuzzystrmatch`)?
+    A distância de Levenshtein precisa ser calculada linha por linha (não é
+    indexável diretamente para `LIKE '%x%'`), o que causaria colapso de CPU sob
+    sobrecarga paralela. Já o `SOUNDEX` foi projetado para fonética da língua
+    inglesa e falha gravemente em nomes brasileiros.
+
+1.3. Modelagem Relacional: Tabelas de Domínio Normalizadas + Coluna `nome_busca`
+--------------------------------------------------------------------------------
+• O que foi usado:
+  Tabelas de domínio separadas `cargo`, `orgao` e `uf`. A tabela principal
+  `servidor` referencia `cargo_id` e `orgao_id` (chaves estrangeiras inteiras) e
+  guarda a sigla da UF (CHAR(2), chave estrangeira para `uf`). As tabelas
+  `servidor`, `cargo` e `orgao` possuem uma coluna pré-normalizada `nome_busca`
+  (MAIÚSCULA e sem acentos).
+
+• Por que foi escolhido:
+  Nomes de órgãos (ex.: "UNIVERSIDADE FEDERAL DE MINAS GERAIS") e cargos
+  repetem-se milhares de vezes nos CSVs. Guardar apenas um `INTEGER` (4 bytes)
+  na tabela `servidor` reduz drasticamente o tamanho da tabela e permite que os
+  índices caibam inteiramente na memória RAM (`shared_buffers`). Já a coluna
+  `nome_busca` evita ter que chamar funções caras como `UPPER(UNACCENT(nome))`
+  em tempo de consulta.
+
+• Por que NÃO usamos uma tabela única desnormalizada (Flat Table)?
+  Uma tabela única repetindo strings longas de cargo e órgão em cada linha
+  multiplicaria o consumo de disco e deixaria o endpoint de autocompletar
+  (`/api/cargos` e `/api/orgaos`) lento, pois exigiria um `SELECT DISTINCT` na
+  tabela inteira de servidores.
+
+1.4. Estratégia de Contagem e Paginação: `LIMIT 10001` e `pg_class.reltuples`
+--------------------------------------------------------------------------------
+• O que foi usado:
+  Em buscas amplas, a contagem de páginas usa `SELECT count(*) FROM (SELECT 1
+  FROM servidor WHERE ... LIMIT 10001) t`. No endpoint `/api/saude`, o total da
+  base é lido do catálogo estatístico `pg_class.reltuples`.
+
+• Por que NÃO usamos `SELECT COUNT(*)` irrestrito?
+  Por causa do controle de concorrência MVCC do PostgreSQL, um `COUNT(*)` sem
+  limite em milhões de registros precisa varrer todas as páginas de dados para
+  checar a visibilidade de cada tupla. Sob teste de sobrecarga paralela (30+
+  usuários simultâneos), múltiplos `COUNT(*)` simultâneos travariam o disco e a
+  CPU. Limitar a contagem a 10.001 linhas mantém a resposta instantânea.
+
+1.5. Segurança no Banco: Usuário `api_leitura` (Read-Only) + `statement_timeout`
+--------------------------------------------------------------------------------
+• O que foi usado:
+  Script `02_usuario_api.sh` que cria a role `api_leitura` apenas com permissão
+  `SELECT` e configura `statement_timeout = '5s'`.
+
+• Por que NÃO usamos o usuário `postgres` na API?
+  Aplicação do princípio do menor privilégio (Defesa em Profundidade): o usuário
+  administrador `postgres` é usado apenas pelo script de ETL na subida do
+  contêiner. A API Flask conecta exclusivamente como `api_leitura`; mesmo na
+  hipótese teórica de uma falha na aplicação, o banco recusa qualquer comando
+  `DROP`, `DELETE`, `UPDATE` ou `INSERT` e cancela automaticamente qualquer
+  consulta que demore mais de 5 segundos.
+  (Observação: esta separação vale para a execução com Docker Compose. No deploy
+  no Render/Neon, ver a Parte 4.)
+
+
+================================================================================
+PARTE 2 — BACK-END E SERVIDOR DE APLICAÇÃO (API REST, CONCORRÊNCIA E SEGURANÇA)
+================================================================================
+
+2.1. Framework Web e Servidor WSGI: Python 3.12 + Flask 3 + Gunicorn (`gthread`)
+--------------------------------------------------------------------------------
+• O que foi usado:
+  Microframework Flask 3 executado sob o servidor de produção WSGI Gunicorn
+  configurado com `worker_class = "gthread"` (4 processos workers × 8 threads
+  por worker = 32 requisições atendidas simultaneamente) e `preload_app = False`.
+
+• Por que foi escolhido:
+  Atende à exigência obrigatória do trabalho (Python + Flask + WSGI Gunicorn) e
+  resolve o problema de concorrência de I/O de banco de dados. Como as buscas
+  passam a maior parte do tempo aguardando o retorno de rede/disco do PostgreSQL
+  (operação I/O-bound que libera o GIL do Python no driver C `libpq`), o modelo
+  híbrido multi-processo + multi-thread (`gthread`) permite atender dezenas de
+  usuários em paralelo com baixo consumo de memória.
+
+• Por que NÃO usamos outras opções no Back-end:
+  - Por que NÃO o servidor embutido do Flask (`app.run()` / Werkzeug)?
+    O servidor de desenvolvimento do Flask não foi projetado para produção, não
+    possui gerenciamento de processos mestre/trabalhador (reciclagem automática
+    de workers travados via `timeout = 30` e `max_requests = 2000`) e entra em
+    colapso sob testes de sobrecarga paralela.
+  - Por que NÃO `sync` workers ou `gevent` no Gunicorn?
+    O worker `sync` padrão do Gunicorn atende apenas 1 requisição por processo
+    de cada vez (4 workers = apenas 4 buscas simultâneas). Já o `gevent` exige
+    *monkey-patching* da biblioteca padrão e pode causar efeitos colaterais em
+    drivers nativos C, enquanto `gthread` usa threads reais do sistema
+    operacional suportadas nativamente pelo `psycopg_pool`.
+
+2.2. Acesso a Dados: `psycopg` v3 + `psycopg_pool` vs. ORMs (SQLAlchemy)
+--------------------------------------------------------------------------------
+• O que foi usado:
+  Driver moderno `psycopg` 3 (`psycopg[binary]`) com pool de conexões
+  `ConnectionPool` (`psycopg-pool`) inicializado sob demanda em cada worker, sem
+  uso de ORM (SQL puro e parametrizado).
+
+• Por que foi escolhido:
+  - **Desempenho e Controle Total do SQL**: Nossa aplicação utiliza recursos
+    avançados específicos do PostgreSQL (CTEs `WITH candidatos AS (...)`, função
+    `similarity()`, `set_config('statement_timeout', ...)`, e `COPY ... FROM
+    STDIN` em blocos de 50.000 linhas no ETL). Escrever SQL parametrizado direto
+    evita o overhead de instanciação de objetos Python que um ORM teria.
+  - **Pool de Conexões Reutilizáveis**: Abrir uma conexão TCP/autenticação com o
+    PostgreSQL a cada requisição tem custo (da ordem de dezenas de milissegundos)
+    e pode esgotar o `max_connections` do banco. Com `ConnectionPool(min_size=1,
+    max_size=8)`, as conexões ficam abertas e são emprestadas às threads.
+
+• Por que NÃO usamos outras opções:
+  - Por que NÃO SQLAlchemy ORM ou Django ORM?
+    Em uma API focada em leitura analítica de alta performance e baixa latência,
+    transformar cada linha retornada pelo banco em uma instância de classe ORM
+    consome mais CPU e memória do que retornar dicionários diretamente do cursor
+    (`row_factory=dict_row`) para serialização JSON.
+  - Por que NÃO `psycopg2` antigo?
+    O `psycopg` v3 é a nova geração oficial do driver PostgreSQL para Python,
+    com suporte nativo a `COPY` estruturado (`write_row`), melhor gerenciamento
+    de tipos e pacote oficial de pool thread-safe (`psycopg_pool`).
+
+2.3. Pipeline de ETL Nativo (`csv` + `COPY`) vs. Pandas
+--------------------------------------------------------------------------------
+• O que foi usado:
+  Módulo `etl/importar.py` escrito com bibliotecas nativas (`csv`, `io`,
+  `zipfile`, `unicodedata`) lendo em streaming (geradores) e gravando em lotes
+  de 50.000 registros via comando `COPY` do PostgreSQL em tabela temporária
+  (`CREATE TEMP TABLE stg`).
+
+• Por que NÃO usamos `pandas.read_csv()` e `df.to_sql()`?
+  1. **Consumo de Memória (risco de OOM Kill no Docker)**: Os arquivos CSV de
+     servidores do Poder Executivo Federal possuem centenas de milhares de
+     linhas. O `pandas.read_csv()` carrega o arquivo inteiro na memória RAM de
+     uma vez, o que pode estourar a memória do contêiner. Nosso leitor em
+     streaming mantém consumo constante e baixo de RAM independentemente do
+     tamanho do CSV.
+  2. **Velocidade de Inserção**: O `to_sql()` padrão executa múltiplos `INSERT`s,
+     enquanto o protocolo `COPY ... FROM STDIN` utilizado no nosso ETL é a forma
+     mais rápida existente no PostgreSQL (insere dezenas de milhares de linhas
+     por segundo).
+
+2.4. Mecanismo Quádruplo de Proteção contra Sobrecarga e Ataques
+--------------------------------------------------------------------------------
+• O que foi usado:
+  1. **Validação e Sanitização (`app/validacao.py`)**: Whitelist de parâmetros,
+     bloqueio de chaves duplicadas, validação de tamanho/formato por Regex e
+     detector ativo de padrões SQL (`RE_SQL_INJECTION`) antes mesmo de tocar no
+     banco. O detector é uma primeira barreira heurística; a proteção principal
+     contra SQL injection é o uso de consultas parametrizadas e do usuário
+     `api_leitura`, que só possui permissão de leitura.
+  2. **Rate Limiting em Janela Deslizante (`LimitadorTaxa` em `protecao.py`)**:
+     Controla a quantidade máxima de buscas por IP a cada 60 segundos,
+     devolvendo HTTP `429 Too Many Requests` com cabeçalho `Retry-After`. O
+     contador de cada IP é mantido em memória por processo (cada worker tem o
+     seu); o limite global por IP, na borda, é o `limit_req` do Nginx.
+  3. **Semáforo de Concorrência (`threading.BoundedSemaphore`)**: Limita quantas
+     buscas podem executar simultaneamente dentro de cada worker
+     (`MAX_BUSCAS_SIMULTANEAS = 6`, abaixo das 8 threads, para que o limite
+     realmente atue); requisições excedentes aguardam até 2 segundos na fila e,
+     se o pico persistir, recebem HTTP `503 Service Unavailable` de forma limpa
+     em vez de derrubar o servidor.
+  4. **Timeouts em Cascata**: `statement_timeout` de 5s no banco (HTTP `504`),
+     timeout de 5s no pool de conexões e timeout de 30s no Gunicorn.
+
+• Por que NÃO usamos Redis/Celery externo para Rate Limit e Filas?
+  Adicionar um quarto contêiner (Redis) aumentaria o consumo de recursos e fugiria
+  da arquitetura de 3 contêineres especificada no trabalho (`db-server`,
+  `backend` e `frontend`). A combinação do `limit_req_zone` do Nginx (global na
+  borda) com o `LimitadorTaxa` + `BoundedSemaphore` em memória no Python entrega
+  proteção adequada sem dependências externas.
+
+
+================================================================================
+PARTE 3 — FRONT-END (APLICAÇÃO WEB, SERVIDOR NGINX E APLICAÇÃO DESKTOP)
+================================================================================
+
+3.1. Servidor do Contêiner Front-end: Nginx 1.27 Alpine + Proxy Reverso
+--------------------------------------------------------------------------------
+• O que foi usado:
+  Servidor `nginx:1.27-alpine` servindo os ativos estáticos (`HTML/CSS/JS`) com
+  compressão `gzip`, atuando como Proxy Reverso para `/api/` -> `backend:5000` e
+  aplicando a primeira barreira de proteção (`limit_req_zone rate=20r/s burst=40`
+  e `limit_conn 30`).
+
+• Por que foi escolhido:
+  - **Eliminação de problemas de CORS e isolamento de rede**: Como o navegador
+    conversa apenas com a porta do Nginx (`:8080`) tanto para baixar a página
+    quanto para chamar `/api/servidores`, as chamadas são de mesma origem e o
+    contêiner `backend` fica protegido atrás do proxy. Por conveniência (app
+    desktop e testes), o backend também envia `Access-Control-Allow-Origin: *`.
+  - **Respostas de Erro sempre em JSON**: Configuramos diretivas `error_page 429`
+    e `error_page 502 503 504` no `nginx.conf` para devolver JSON estruturado
+    mesmo quando o próprio Nginx bloqueia um excesso de requisições.
+
+• Por que NÃO usamos Node.js (`npm run dev` / Express) para servir o Front-end?
+  Um servidor Node em execução contínua consome 5x a 10x mais memória RAM do que
+  o Nginx Alpine (~8 MB de RAM) e possui menor capacidade de vazão para arquivos
+  estáticos e controle de conexões TCP na borda.
+
+3.2. Arquitetura Web: HTML5 Semântico + CSS3 Custom Properties + Vanilla JS (ES6+)
+--------------------------------------------------------------------------------
+• O que foi usado:
+  Aplicação Web construída sem frameworks pesados, utilizando HTML5 semântico e
+  acessível (WCAG 2.2 AA, WAI-ARIA Tabs, `aria-live`), CSS3 moderno com variáveis
+  nativas (Tema Claro e Tema Escuro institucionais inspirados no padrão `gov.br`)
+  e JavaScript modular moderno (`fetch`, `AbortController`, `URLSearchParams`,
+  `debounce`).
+
+• Por que foi escolhido:
+  1. **Performance Máxima e Zero Dependências de Build**: O pacote total do
+     front-end tem ~60 KB (sem megabytes de `node_modules`), carregando
+     rapidamente e construindo a imagem Docker em segundos.
+  2. **Cancelamento de Requisições Concorrentes (`AbortController`)**: Se o
+     usuário clicar rapidamente em várias páginas ou filtros, o JavaScript
+     cancela a requisição HTTP anterior ainda em andamento, economizando
+     recursos da API e evitando condições de corrida na tela.
+  3. **Debounce no Autocompletar (280 ms)**: Nos campos de Cargo e Órgão, a
+     consulta aos endpoints `/api/cargos` e `/api/orgaos` só dispara quando o
+     usuário pausa a digitação, evitando bombardear o backend a cada tecla.
+  4. **Acessibilidade e Usabilidade Operacional**: Navegação completa por setas
+     do teclado nas 6 abas de busca, foco restaurado ao fechar o modal (`Esc`),
+     alvos de clique de no mínimo 44x44px, inspetor em tempo real da URL da API
+     e botões de preenchimento rápido ("Testar exemplo") para avaliação imediata.
+
+• Por que NÃO usamos React, Angular, Vue ou Tailwind/Bootstrap?
+  - **React / Angular / Vue**: Nossa interface possui um fluxo bem definido
+    (formulário de filtros -> tabela paginada -> ficha modal de detalhes). Usar
+    uma SPA com Virtual DOM exigiria etapa de transpilação Node/Vite no
+    `Dockerfile`, aumentaria o tamanho final do bundle JS e não traria ganho
+    funcional algum sobre o DOM nativo para esta aplicação.
+  - **Bootstrap / Tailwind via CDN**: CDNs externos podem falhar em ambientes de
+    avaliação sem internet ou adicionar classes utilitárias excessivas no HTML.
+    Nosso CSS próprio utiliza variáveis nativas (`--primaria`, `--bg-superficie`)
+    que garantem contraste WCAG 2.2 AA tanto no tema claro quanto no escuro,
+    funcionando 100% offline dentro do Docker.
+
+3.3. Aplicação Desktop (Adicional): Python + Tkinter / `ttk` Multi-Thread
+--------------------------------------------------------------------------------
+• O que foi usado:
+  Aplicação gráfica nativa `desktop/app_desktop.py` construída com `tkinter` e
+  widgets estilizados `ttk` (`Treeview`, `Combobox`, tema `clam`), consumindo a
+  API Flask via `urllib.request` em threads secundárias (`threading.Thread`)
+  sincronizadas com a thread principal via `self.after(0, ...)` e pronta para
+  compilação em executável único via `PyInstaller`.
+
+• Por que foi escolhido:
+  - **Zero Dependências Externas e Portabilidade Imediata**: O `tkinter` faz
+    parte da biblioteca padrão do Python (Windows, Linux e macOS). Qualquer
+    máquina com Python executa o aplicativo imediatamente sem precisar compilar
+    bibliotecas C++ ou baixar centenas de megabytes.
+  - **Interface Não-Bloqueante (Multi-thread)**: As chamadas HTTP rodam fora da
+    thread da interface gráfica, impedindo que a janela "congele" enquanto
+    aguarda o retorno da API, mas respeitando a regra de thread-safety do
+    Tkinter (leitura e escrita de widgets ocorrem exclusivamente na thread
+    principal).
+
+• Por que NÃO usamos PyQt / PySide ou Electron no Desktop?
+  - **PyQt / PySide**: Exigem a instalação dos binários do Qt (~150 MB a 300 MB)
+    e geram executáveis pesados no PyInstaller, além de restrições de licença
+    (GPL/Comercial do Qt).
+  - **Electron**: Empacota um navegador Chromium inteiro (~200 MB de disco e
+    centenas de MB de RAM) apenas para exibir uma janela de consulta que o
+    `tkinter`/`ttk` renderiza consumindo menos de 25 MB de RAM.
+
+
+================================================================================
+PARTE 4 — DEPLOY (RENDER + NEON) — TRABALHO INDIVIDUAL DO 4º BIMESTRE
+Responsável: João Vitor Pereira (171077) — branch `deploy-joao`
+================================================================================
+
+4.1. Plataformas: Render (aplicação) + Neon (PostgreSQL)
+--------------------------------------------------------------------------------
+• O que foi usado:
+  O backend foi publicado no Render como Web Service (plano gratuito) a partir do
+  Dockerfile do backend (`projeto/backend/Dockerfile`, contexto
+  `projeto/backend`), a partir da branch `deploy-joao` do repositório do grupo.
+  O banco passou a ficar hospedado no Neon (PostgreSQL 18, plano gratuito). O
+  Render e o Neon são as únicas plataformas aceitas pelo enunciado do trabalho.
+
+• Como as duas se ligam:
+  Pelas variáveis de ambiente cadastradas no painel do Render: `DATABASE_URL`
+  (papel do projeto, usado pelo ETL e pela espera do banco na subida) e
+  `DATABASE_URL_LEITURA` (papel somente leitura usado pela API). O código as lê
+  em `app/config.py`, e as credenciais nunca são gravadas no repositório.
+
+4.2. O que já vem da `main` e o que esta branch acrescenta
+--------------------------------------------------------------------------------
+  A `main` do repositório já traz o suporte ao deploy em nuvem: normalização da
+  `DATABASE_URL` (SSL, `connect_timeout`, remoção do prefixo `psql`), porta
+  dinâmica `$PORT` no Gunicorn, pool compatível com o pooler do Neon
+  (`prepare_threshold=None`), verificação automática do schema
+  (`etl/garantir_schema.py`) e a interface web servida pelo próprio Flask
+  (`backend/site`), o que permite um único serviço no Render.
+
+  Esta branch acrescenta apenas o que é do deploy individual:
+  - `app/config.py`: `DATABASE_URL_LEITURA` (a API usa o papel somente leitura
+    `api_leitura`) e `MAX_BUSCAS_SIMULTANEAS` padrão 6.
+  - `app/protecao.py`: o limitador lê o IP real em `X-Forwarded-For`, porque
+    atrás do proxy do Render todos os acessos chegariam com o mesmo IP.
+  - `etl/importar.py`: variável opcional `LIMITE_LINHAS` (limite de linhas por
+    arquivo, para caber no plano gratuito).
+  - `tests/test_deploy_config.py`: testes do papel somente leitura e do semáforo.
+
+4.3. Dados reais no deploy
+--------------------------------------------------------------------------------
+  A versão anterior só funcionava com dados fictícios. No deploy, o ETL foi
+  executado uma vez, do computador local, apontando para o Neon, com os arquivos
+  SIAPE de setembro de 2026 (servidores ativos e aposentados), limitados a
+  300.000 registros de cada para caber no plano gratuito. No Render,
+  `PULAR_ETL=1` evita importar dados a cada deploy (sem isso o ETL importaria
+  também o pacote oficial embutido no repositório). O endpoint `/api/saude`
+  informa `"dados_ficticios": false`. O banco guarda apenas o CPF mascarado.
+
+4.4. Configuração do serviço no Render
+--------------------------------------------------------------------------------
+  Variáveis de ambiente: `DATABASE_URL` e `DATABASE_URL_LEITURA` (strings do
+  Neon, não documentadas), `PULAR_ETL=1`, `GUNICORN_WORKERS=2` (cabe nos 512 MB
+  do plano gratuito) e `MAX_BUSCAS_SIMULTANEAS=6`. Health Check: `/api/saude`.
+
+4.5. Segurança e limitações conhecidas
+--------------------------------------------------------------------------------
+  - Segurança do banco: a API conecta com o papel somente leitura `api_leitura`,
+    criado no SQL Editor do Neon com `GRANT SELECT` e `statement_timeout = '5s'`,
+    o que reproduz a Parte 1.5. O papel do projeto (`neondb_owner`) é usado apenas
+    na carga dos dados e na verificação do banco ao iniciar o serviço.
+    Verificação: `has_table_privilege` retornou pode_ler = true, pode_apagar =
+    false e pode_alterar = false, e `pg_stat_activity` mostrou as conexões da
+    aplicação (`application_name = api`) feitas pelo usuário `api_leitura`.
+  - Dados: os arquivos de aposentados não possuem coluna de UF, e parte dos
+    ativos também não informa a UF de exercício; o filtro por UF só encontra
+    registros que possuem esse campo.
+  - Escala: a base usa cerca de 600 mil registros em vez da base completa, por
+    limitação de armazenamento do plano gratuito.
+  - Plano gratuito do Render: o serviço hiberna após 15 minutos sem acesso, e o
+    primeiro acesso depois disso pode levar cerca de 1 minuto.
+
+================================================================================
+FIM DO DOCUMENTO
+================================================================================
