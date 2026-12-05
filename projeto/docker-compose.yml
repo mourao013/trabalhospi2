@@ -51,7 +51,7 @@ services:
       GUNICORN_WORKERS: 4
       GUNICORN_THREADS: 8
       DB_POOL_MAX: 8                 # 4 workers x 8 = 32 conexões (< max_connections)
-      MAX_BUSCAS_SIMULTANEAS: 8
+      MAX_BUSCAS_SIMULTANEAS: 6
       BUSCA_TIMEOUT_MS: 5000
       RATE_LIMIT_REQUISICOES: 120
       RATE_LIMIT_JANELA_S: 60
