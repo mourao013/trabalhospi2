@@ -13,6 +13,9 @@ def _int(nome: str, padrao: int) -> int:
 
 # Conexão em nuvem (Render -> Neon PostgreSQL via variável DATABASE_URL)
 DATABASE_URL = (os.getenv("DATABASE_URL") or "").strip()
+# Papel SOMENTE LEITURA do Neon (api_leitura), usado pela API quando definido.
+# A DATABASE_URL (papel do projeto) fica para o ETL e a espera do banco na subida.
+DATABASE_URL_LEITURA = (os.getenv("DATABASE_URL_LEITURA") or "").strip()
 MODO_NUVEM = bool(DATABASE_URL or os.getenv("RENDER"))
 
 # Fallback local para Docker Compose (contêiner db-server)
@@ -47,7 +50,7 @@ SIMILAR_LIMIT_MAX = _int("SIMILAR_LIMIT_MAX", 100)
 # Proteção contra sobrecarga
 RATE_LIMIT_REQUISICOES = _int("RATE_LIMIT_REQUISICOES", 120)   # por IP...
 RATE_LIMIT_JANELA_S = _int("RATE_LIMIT_JANELA_S", 60)          # ...nesta janela
-MAX_BUSCAS_SIMULTANEAS = _int("MAX_BUSCAS_SIMULTANEAS", 8)     # por worker
+MAX_BUSCAS_SIMULTANEAS = _int("MAX_BUSCAS_SIMULTANEAS", 6)     # por worker (< threads, para o semáforo atuar)
 ESPERA_VAGA_S = float(os.getenv("ESPERA_VAGA_S", "2"))          # espera por vaga
 
 
@@ -86,6 +89,8 @@ def usa_pooler_externo() -> bool:
 
 def conninfo(admin: bool = False) -> str:
     app_name = "etl" if admin else "api"
+    if not admin and DATABASE_URL_LEITURA:
+        return normalizar_database_url(DATABASE_URL_LEITURA, app_name=app_name)
     if DATABASE_URL:
         return normalizar_database_url(DATABASE_URL, app_name=app_name)
 
