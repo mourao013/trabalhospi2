@@ -38,5 +38,24 @@ class TestDeployRenderNeon(unittest.TestCase):
             self.assertIn("<!DOCTYPE html>", r_html.get_data(as_text=True))
 
 
+class TestPapelSomenteLeitura(unittest.TestCase):
+    def test_api_usa_database_url_leitura_e_etl_usa_database_url(self):
+        admin = "postgresql://dono:s1@ep-teste.neon.tech/neondb?sslmode=require"
+        leitura = "postgresql://api_leitura:s2@ep-teste.neon.tech/neondb?sslmode=require"
+        with mock.patch.object(config, "DATABASE_URL", admin), \
+                mock.patch.object(config, "DATABASE_URL_LEITURA", leitura):
+            self.assertIn("api_leitura", config.conninfo(admin=False))
+            self.assertIn("dono", config.conninfo(admin=True))
+
+    def test_sem_database_url_leitura_a_api_usa_database_url(self):
+        admin = "postgresql://dono:s1@ep-teste.neon.tech/neondb?sslmode=require"
+        with mock.patch.object(config, "DATABASE_URL", admin), \
+                mock.patch.object(config, "DATABASE_URL_LEITURA", ""):
+            self.assertIn("dono", config.conninfo(admin=False))
+
+    def test_semaforo_padrao_menor_que_as_threads(self):
+        self.assertLess(config.MAX_BUSCAS_SIMULTANEAS, 8)
+
+
 if __name__ == "__main__":
     unittest.main()
