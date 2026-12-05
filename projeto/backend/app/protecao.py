@@ -54,7 +54,9 @@ vagas_busca = threading.BoundedSemaphore(config.MAX_BUSCAS_SIMULTANEAS)
 
 def ip_cliente() -> str:
     # Atrás do Nginx o IP real vem em X-Real-IP (definido no nginx.conf)
-    return request.headers.get("X-Real-IP") or request.remote_addr or "desconhecido"
+    # No Render o IP real vem em X-Forwarded-For (primeiro item da lista)
+    encaminhado = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+    return request.headers.get("X-Real-IP") or encaminhado or request.remote_addr or "desconhecido"
 
 
 def protegido(func):
