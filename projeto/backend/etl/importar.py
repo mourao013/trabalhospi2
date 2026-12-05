@@ -279,7 +279,10 @@ def importar_arquivo(conn, nome_logico: str, abrir) -> int:
             return 0
 
         print(f"  > {nome_logico}: colunas mapeadas {sorted(mapa)}")
-        total, descartadas = 0, 0
+        total, descartadas, lidas = 0, 0, 0
+        # LIMITE_LINHAS (opcional): máximo de linhas por arquivo, para caber no
+        # plano gratuito do Neon. 0 = sem limite.
+        limite = int(os.getenv("LIMITE_LINHAS", "0") or 0)
         with conn.cursor() as cur:
             cur.execute(SQL_STAGING)
             lote = []
@@ -289,6 +292,9 @@ def importar_arquivo(conn, nome_logico: str, abrir) -> int:
                     descartadas += 1
                     continue
                 lote.append(registro)
+                lidas += 1
+                if limite and lidas >= limite:
+                    break
                 if len(lote) >= LOTE:
                     total += _gravar_lote(cur, lote, nome_logico)
                     lote.clear()
