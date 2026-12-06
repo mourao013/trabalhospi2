@@ -3,7 +3,7 @@ TRABALHO PRÁTICO - DEPLOY (4º BIMESTRE) - RENDER + NEON POSTGRESQL
 ====================================================================
 
 ALUNO (TRABALHO INDIVIDUAL):
-Carlos Mourão — Matrícula: 171075
+Pedro Santos — Matrícula: 169618
 
 Repositório GitHub: https://github.com/mourao013/trabalhospi2
 ====================================================================
