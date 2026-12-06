@@ -44,7 +44,7 @@ projeto/
 
 ## Deploy em Nuvem
 
-**Objetivo:
+**Objetivo:**
 Individualmente o aluno deve compreender e praticar as etapas básicas de deploy de uma aplicação web,
 publicando o projeto desenvolvido anteriormente na disciplina no Render (https://render.com) e
 configurando sua integração com um banco de dados PostgreSQL hospedado no Neon (https://neon.com).
