@@ -6,8 +6,8 @@ Aplicação Full Stack para consulta otimizada de servidores **Ativos** e **Apos
 
 ## Identificação do Aluno (Trabalho Individual — 4º Bimestre)
 
-- **Aluno**: Carlos Mourão
-- **Matrícula**: `171075`
+- **Aluno**: Pedro Santos
+- **Matrícula**: `169618`
 - **Repositório GitHub**: `https://github.com/mourao013/trabalhospi2`
 
 ---
