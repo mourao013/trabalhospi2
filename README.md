@@ -42,18 +42,13 @@ projeto/
 
 ---
 
-## Deploy em Nuvem — Render + Neon PostgreSQL
+## Deploy em Nuvem
 
-1. **Banco de Dados no Neon (`https://neon.com`)**:
-   - Crie um projeto PostgreSQL no Neon, abra o **SQL Editor** e execute o conteúdo de [`projeto/db/neon_schema.sql`](projeto/db/neon_schema.sql) para inicializar a extensão `pg_trgm`, as tabelas (`uf`, `cargo`, `orgao`, `servidor`, `controle_importacao`), os índices e a view `vw_servidor`.
-   - Copie a string de conexão (`postgresql://...?sslmode=require`) no botão **Connect** do Neon.
-2. **Aplicação Web + API no Render (`https://render.com`)**:
-   - Crie um novo **Web Service** conectado a este repositório GitHub:
-     - **Language / Runtime**: `Docker`
-     - **Root Directory**: `projeto/backend`
-     - **Dockerfile Path**: `Dockerfile`
-   - Em **Environment Variables**, adicione a variável **`DATABASE_URL`** com a string de conexão do Neon *(mantendo a credencial exclusivamente no painel do Render, fora do repositório)*.
-   - Ao iniciar, o `entrypoint.sh` valida o schema no Neon, popula automaticamente a base inicial caso esteja vazia e sobe o Gunicorn na porta `$PORT` servindo a Interface Web em `/` e a API JSON em `/api/...`.
+**Objetivo:
+Individualmente o aluno deve compreender e praticar as etapas básicas de deploy de uma aplicação web,
+publicando o projeto desenvolvido anteriormente na disciplina no Render (https://render.com) e
+configurando sua integração com um banco de dados PostgreSQL hospedado no Neon (https://neon.com).
+Ademais, não serão aceitas outras plataformas de deployment.
 
 ---
 
