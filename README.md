@@ -8,7 +8,8 @@ Aplicação Full Stack para consulta otimizada de servidores **Ativos** e **Apos
 
 - **Aluno**: Carlos Mourão
 - **Matrícula**: `171075`
-- **Repositório GitHub**: `https://github.com/mourao013/trabalhospi2`
+- **Aplicação Pública no Render**: `https://trabalhospi2.onrender.com`
+- **Repositório GitHub (Branch `deploy-carlos`)**: `https://github.com/mourao013/trabalhospi2/tree/deploy-carlos`
 
 ---
 
