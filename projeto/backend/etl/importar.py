@@ -443,13 +443,22 @@ def main(pasta: str = PASTA_PADRAO) -> None:
         ja_importados = {r[0] for r in conn.execute("SELECT arquivo FROM controle_importacao")}
         conn.commit()
 
-        if (fontes or dumps_sql) and FONTE_AMOSTRA in ja_importados:
-            print("  > Arquivos oficiais encontrados: substituindo amostra fictícia pelos dados reais.")
-            conn.execute("DELETE FROM servidor WHERE fonte = %s", (FONTE_AMOSTRA,))
-            conn.execute("DELETE FROM controle_importacao WHERE arquivo = %s", (FONTE_AMOSTRA,))
+        nomes_fontes_atuais = {n for n, _ in fontes} | {p.name for p in dumps_sql}
+        obsoletos = {
+            arq for arq in ja_importados
+            if arq == FONTE_AMOSTRA or (
+                arq.startswith("siape_executivo_federal_") and arq not in nomes_fontes_atuais
+            )
+        }
+        if (fontes or dumps_sql) and obsoletos:
+            print(f"  > Atualizando base oficial (removendo lote anterior: {sorted(obsoletos)}).")
+            for arq_antigo in obsoletos:
+                conn.execute("DELETE FROM servidor WHERE fonte = %s", (arq_antigo,))
+                conn.execute("DELETE FROM controle_importacao WHERE arquivo = %s", (arq_antigo,))
             conn.execute("DELETE FROM cargo c WHERE NOT EXISTS (SELECT 1 FROM servidor s WHERE s.cargo_id = c.id)")
             conn.execute("DELETE FROM orgao o WHERE NOT EXISTS (SELECT 1 FROM servidor s WHERE s.orgao_id = o.id)")
             conn.commit()
+            ja_importados -= obsoletos
 
         novos = 0
         for caminho_sql in dumps_sql:
