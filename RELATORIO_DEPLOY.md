@@ -4,7 +4,7 @@ Trabalho prático de Deploy — 4º bimestre · Aluno: **Pedro Santos** · Matr�
  
 | Dados da entrega | |
 | :--- | :--- |
-| Link público da aplicação (Render) | `` |
+| Link público da aplicação (Render) | https://trabalhospi2-uw0a.onrender.com |
 | Repositório GitHub (acesso para o professor) | `https://github.com/mourao013/trabalhospi2/tree/deploy-pedro` |
 | Banco de dados | PostgreSQL no Neon (credenciais omitidas neste documento) |
 | Prazo / sistema online até | 07/12/2026 / 11/12/2026 |
